@@ -1,8 +1,8 @@
 // ADAPTADOR TURSO - Base de datos en la nube
 class TursoDB {
     constructor() {
-        this.dbUrl = 'https://esfm-esfmbolivar.aws-us-east-1.turso.io';
-        this.authToken = 'eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9.eyJhIjoicnciLCJnaWQiOiIyMmFhMDJhMS03YmJmLTQxN2QtYTNkYi0yNGJjN2JhZDA2MDUiLCJpYXQiOjE3NzYzMDA5MjgsInJpZCI6IjNmMGU1NDA3LTExMzMtNDI1MC05ZmJlLTgzN2M1YmRkOTE0MSJ9.rVNAPsQAQ7sZhNhaaa7A4KHQM2dw9Hn1vim9HOCPs4yiIqYmofaLceIsmGYCBS8t1pkigGq52BDNnUjcWfHyBQ';
+        this.dbUrl = 'https://esfm-gandallf070.aws-sa-east-1.turso.io'.replace(/^libsql:\/\//, 'https://');
+        this.authToken = 'eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9.eyJhIjoicnciLCJnaWQiOiI0ZTBlYzEzMS1jYmU0LTRjNjktOTllOS1iMzg3ZDNhNmFmNmYiLCJpYXQiOjE3OTI2MDc1MjIsImtpZCI6InJjSVFfS2FLSmxzcG5RRGpUanB3aDZhTzJMalBGbm9zMldnRlFuRlExREkiLCJyaWQiOiJkNzIzOWM4Yi0yNWQxLTRiZWUtOWJjNy01NDc1YmQxNmU3NTMifQ.yqk7-SRTqEKn5BzJKB4slhCelFfsDGmdBDoIEdPCYwsCsNjWD0MMuy7_TCB4dix2kVa_w2QMHlgyAqN5aExLCQ';
         
         this.auth = {
             signInWithPassword: async ({ email, password }) => {

@@ -1342,10 +1342,25 @@ async function cargarMonitoreoPrestamos() {
     filtrarMonitoreo();
 }
 
+function obtenerEstadoPrestamo(p, ahoraMs = Date.now()) {
+    const detalles = p.detalles || [];
+    const totalItems = detalles.length;
+    const devueltosCount = detalles.filter(d => d.estado_item === 'devuelto').length;
+
+    if (p.estado === 'devuelto' || (totalItems > 0 && devueltosCount === totalItems)) {
+        return 'devuelto';
+    }
+    const fechaLimiteMs = parseFecha(p.fecha_devolucion_prevista).getTime();
+    if (fechaLimiteMs < ahoraMs) {
+        return 'vencido';
+    }
+    return 'activo';
+}
+
 function renderTablaMonitoreo(lista) {
     const tbody = document.getElementById('monitoreo-table-body');
     if (!tbody) return;
-    const ahoraIso = new Date().toISOString();
+    const ahoraMs = Date.now();
 
     if (lista.length === 0) {
         tbody.innerHTML = '<tr><td colspan="6" style="text-align:center; color:#888;">No hay préstamos con los filtros seleccionados.</td></tr>';
@@ -1358,6 +1373,7 @@ function renderTablaMonitoreo(lista) {
         const detalles = p.detalles || [];
         const totalItems = detalles.length;
         const devueltosCount = detalles.filter(d => d.estado_item === 'devuelto').length;
+        const estadoCalculado = obtenerEstadoPrestamo(p, ahoraMs);
 
         const librosText = detalles.map(d => {
             const isDevuelto = d.estado_item === 'devuelto';
@@ -1366,9 +1382,9 @@ function renderTablaMonitoreo(lista) {
         }).join(' ');
 
         let estadoBadge = '';
-        if (p.estado === 'devuelto' || (totalItems > 0 && devueltosCount === totalItems)) {
+        if (estadoCalculado === 'devuelto') {
             estadoBadge = '<span class="badge badge-success">Devuelto</span>';
-        } else if (p.fecha_devolucion_prevista < ahoraIso) {
+        } else if (estadoCalculado === 'vencido') {
             estadoBadge = '<span class="badge badge-danger">⚠️ Vencido</span>';
             if (devueltosCount > 0) {
                 estadoBadge += `<br><small style="color:#d9534f; font-weight:600;">(${devueltosCount}/${totalItems} devueltos)</small>`;
@@ -1380,7 +1396,7 @@ function renderTablaMonitoreo(lista) {
             }
         }
 
-        const esActivo = p.estado === 'activo' && devueltosCount < totalItems;
+        const esActivo = estadoCalculado !== 'devuelto';
 
         rowsHtml += `
             <tr>
@@ -1410,8 +1426,8 @@ function filtrarMonitoreo() {
     const statusEl = document.getElementById('mon-filter-status');
     const q = (searchEl ? searchEl.value : '').toLowerCase().trim();
     const qCompact = q.replace(/[\s-]+/g, '');
-    const st = statusEl ? statusEl.value : 'todos';
-    const ahoraIso = new Date().toISOString();
+    const st = statusEl ? statusEl.value : '';
+    const ahoraMs = Date.now();
 
     const filtrados = prestamosCache.filter(p => {
         const nombre = String(p.persona_nombre ?? '').toLowerCase();
@@ -1423,10 +1439,8 @@ function filtrarMonitoreo() {
         );
         const matchQ = !q || nombre.includes(q) || ci.includes(q) || (qCompact && ciCompact.includes(qCompact)) || matchLibro;
 
-        let matchSt = true;
-        if (st === 'activo') matchSt = p.estado === 'activo' && p.fecha_devolucion_prevista >= ahoraIso;
-        if (st === 'vencido') matchSt = p.estado === 'activo' && p.fecha_devolucion_prevista < ahoraIso;
-        if (st === 'devuelto') matchSt = p.estado === 'devuelto';
+        const estadoCalculado = obtenerEstadoPrestamo(p, ahoraMs);
+        const matchSt = !st || estadoCalculado === st;
         return matchQ && matchSt;
     });
 

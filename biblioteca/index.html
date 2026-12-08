@@ -113,6 +113,7 @@ async function verificarPinAdmin() {
         sessionStorage.setItem('esfm_admin_unlocked', '1');
         document.getElementById('admin-lock-overlay').style.display = 'none';
         errorEl.textContent = '';
+        if (typeof iniciarControlInactividadBib === 'function') iniciarControlInactividadBib();
     } else {
         errorEl.textContent = '❌ PIN incorrecto. Inténtalo nuevamente.';
         pinInput.value = '';
@@ -269,7 +270,7 @@ if (sessionStorage.getItem('esfm_admin_unlocked') === '1') {
                             <option value="vencido">Vencidos</option>
                             <option value="devuelto">Devueltos</option>
                         </select>
-                        <button onclick="cargarMonitoreoPrestamos()" class="btn-secondary" style="padding:8px 12px;">🔄 Actualizar</button>
+                        <button onclick="cargarMonitoreoPrestamos(true)" class="btn-secondary" style="padding:8px 12px;">🔄 Actualizar</button>
                     </div>
                 </div>
 
@@ -765,6 +766,6 @@ if (sessionStorage.getItem('esfm_admin_unlocked') === '1') {
 <script src="https://unpkg.com/html5-qrcode"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
 <script src="../js/tursodb.js"></script>
-<script src="js/app.js?v=20261208_03"></script>
+<script src="js/app.js?v=20261208_04"></script>
 </body>
 </html>

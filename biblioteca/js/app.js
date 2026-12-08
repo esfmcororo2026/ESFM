@@ -1039,19 +1039,28 @@ async function buscarLibroParaCarrito() {
     const resultsEl = document.getElementById('cart-book-results');
     if (!rawQ) { resultsEl.innerHTML = ''; return; }
 
-    resultsEl.innerHTML = '<p style="color:#666; font-size:13px;">Buscando ejemplares de libros y proyectos...</p>';
+    resultsEl.innerHTML = '<p style="color:#666; font-size:13px;">Buscando ejemplares en caché local...</p>';
+
+    // Asegurar que catálogo de libros y proyectos estén cargados desde LocalStorage (0 consultas si ya existen)
+    if (!catalogoLibrosCache || catalogoLibrosCache.length === 0) {
+        if (!cargarCatalogoDesdeLocalStorage()) {
+            await cargarCatalogoLibros(false);
+        }
+    }
+    if (!catalogoProyectosCache || catalogoProyectosCache.length === 0) {
+        if (!cargarProyectosDesdeLocalStorage()) {
+            await cargarCatalogoProyectos(false);
+        }
+    }
 
     const cleanQ = rawQ.replace(/['"]/g, '');
+    const cleanQLower = cleanQ.toLowerCase();
 
-    const searchVariants = [cleanQ];
+    const searchVariants = [cleanQLower];
     if (/^\d+$/.test(cleanQ)) {
-        // Si el código termina en "00" (ej: 010300 o 01201400), agregar el prefijo de familia (0103 o 012014)
         if (cleanQ.endsWith('00') && cleanQ.length >= 4) {
             const familyPrefix = cleanQ.slice(0, -2);
             if (!searchVariants.includes(familyPrefix)) searchVariants.push(familyPrefix);
-        }
-        if (cleanQ.length === 6 || cleanQ.length === 8) {
-            searchVariants.push(cleanQ);
         }
         if (cleanQ.length <= 4) {
             const parts = [];
@@ -1065,45 +1074,70 @@ async function buscarLibroParaCarrito() {
         if (!searchVariants.includes(padded)) searchVariants.push(padded);
     }
 
-    const likeConditions = searchVariants.map(() => `e.codigo_ejemplar LIKE ?`).join(' OR ');
-    const likeParams = searchVariants.map(v => `${v}%`);
+    const matchesCodigo = (cod) => {
+        const c = String(cod || '').toLowerCase();
+        if (c.includes(cleanQLower)) return true;
+        return searchVariants.some(v => c.startsWith(v));
+    };
 
-    // 1. Búsqueda en Libros
-    let ejemRes = await tursodb.query(
-        `SELECT e.id as ejem_id, e.codigo_ejemplar, e.ejemplar_num, e.estado as ejem_estado,
-                l.id as libro_id, l.titulo, l.autor, l.editorial, l.area_cod, l.libro_num, 'libro' as tipo_item 
-         FROM biblioteca_ejemplares e 
-         JOIN biblioteca_libros l ON e.libro_id = l.id 
-         WHERE ${likeConditions}
-            OR e.codigo_ejemplar LIKE ?
-            OR l.titulo LIKE ?
-            OR l.autor LIKE ?
-            OR l.editorial LIKE ?
-         ORDER BY e.codigo_ejemplar ASC
-         LIMIT 50`,
-        [...likeParams, `%${cleanQ}%`, `%${cleanQ}%`, `%${cleanQ}%`, `%${cleanQ}%`]
-    );
+    const rowsLibros = [];
+    for (const l of (catalogoLibrosCache || [])) {
+        const ejems = catalogoEjemplaresMap[l.id] || [];
+        const matchMeta =
+            String(l.titulo || '').toLowerCase().includes(cleanQLower) ||
+            String(l.autor || '').toLowerCase().includes(cleanQLower) ||
+            String(l.editorial || '').toLowerCase().includes(cleanQLower);
 
-    let rowsLibros = ejemRes.rows || [];
+        for (const e of ejems) {
+            if (matchMeta || matchesCodigo(e.codigo_ejemplar)) {
+                rowsLibros.push({
+                    ejem_id: e.id,
+                    codigo_ejemplar: e.codigo_ejemplar,
+                    ejemplar_num: e.ejemplar_num,
+                    ejem_estado: e.estado,
+                    libro_id: l.id,
+                    titulo: l.titulo,
+                    autor: l.autor,
+                    editorial: l.editorial,
+                    area_cod: l.area_cod,
+                    libro_num: l.libro_num,
+                    tipo_item: 'libro'
+                });
+                if (rowsLibros.length >= 50) break;
+            }
+        }
+        if (rowsLibros.length >= 50) break;
+    }
 
-    // 2. Búsqueda en Proyectos
-    const proyLikeConditions = searchVariants.map(() => `pe.codigo_ejemplar LIKE ?`).join(' OR ');
-    const proyRes = await tursodb.query(
-        `SELECT pe.id as ejem_id, pe.codigo_ejemplar, pe.ejemplar_num, pe.estado as ejem_estado,
-                p.id as libro_id, p.titulo, p.autores as autor, 'PROYECTO DE GRADO' as editorial, p.cod_esp as area_cod, p.proyecto_num as libro_num, 'proyecto' as tipo_item 
-         FROM biblioteca_proyectos_ejemplares pe 
-         JOIN biblioteca_proyectos p ON pe.proyecto_id = p.id 
-         WHERE ${proyLikeConditions}
-            OR pe.codigo_ejemplar LIKE ?
-            OR p.titulo LIKE ?
-            OR p.autores LIKE ?
-            OR p.especialidad LIKE ?
-         ORDER BY pe.codigo_ejemplar ASC
-         LIMIT 50`,
-        [...likeParams, `%${cleanQ}%`, `%${cleanQ}%`, `%${cleanQ}%`, `%${cleanQ}%`]
-    );
+    const rowsProyectos = [];
+    for (const p of (catalogoProyectosCache || [])) {
+        const ejems = catalogoProyectosEjemplaresMap[p.id] || [];
+        const matchMeta =
+            String(p.titulo || '').toLowerCase().includes(cleanQLower) ||
+            String(p.autores || '').toLowerCase().includes(cleanQLower) ||
+            String(p.especialidad || '').toLowerCase().includes(cleanQLower);
 
-    let rowsProyectos = proyRes.rows || [];
+        for (const pe of ejems) {
+            if (matchMeta || matchesCodigo(pe.codigo_ejemplar)) {
+                rowsProyectos.push({
+                    ejem_id: pe.id,
+                    codigo_ejemplar: pe.codigo_ejemplar,
+                    ejemplar_num: pe.ejemplar_num,
+                    ejem_estado: pe.estado,
+                    libro_id: p.id,
+                    titulo: p.titulo,
+                    autor: p.autores,
+                    editorial: 'PROYECTO DE GRADO',
+                    area_cod: p.cod_esp,
+                    libro_num: p.proyecto_num,
+                    tipo_item: 'proyecto'
+                });
+                if (rowsProyectos.length >= 50) break;
+            }
+        }
+        if (rowsProyectos.length >= 50) break;
+    }
+
     let rows = [...rowsLibros, ...rowsProyectos];
 
     cartSearchResultsMap = {};
@@ -1309,11 +1343,44 @@ async function confirmarPrestamoCarrito() {
 
 // ---------- 2. MONITOREO DE PRÉSTAMOS EN TIEMPO REAL ----------
 
-async function cargarMonitoreoPrestamos() {
-    await verificarYLimpiarReservasExpiradas();
+const LOCAL_STORAGE_PRESTAMOS_KEY = 'esfm_bib_monitoreo_prestamos_v1';
+const LOCAL_STORAGE_RESERVAS_KEY = 'esfm_bib_reservas_v1';
+
+function guardarMonitoreoEnLocalStorage(lista) {
+    try {
+        localStorage.setItem(LOCAL_STORAGE_PRESTAMOS_KEY, JSON.stringify(lista || []));
+    } catch (e) {
+        console.warn('Error guardando monitoreo en localStorage:', e);
+    }
+}
+
+function cargarMonitoreoDesdeLocalStorage() {
+    try {
+        const raw = localStorage.getItem(LOCAL_STORAGE_PRESTAMOS_KEY);
+        if (raw) {
+            const parsed = JSON.parse(raw);
+            if (Array.isArray(parsed)) return parsed;
+        }
+    } catch (e) {
+        console.warn('Error leyendo monitoreo desde localStorage:', e);
+    }
+    return null;
+}
+
+async function cargarMonitoreoPrestamos(forceFetch = false) {
     const tbody = document.getElementById('monitoreo-table-body');
     if (!tbody) return;
 
+    if (!forceFetch) {
+        const cached = cargarMonitoreoDesdeLocalStorage();
+        if (cached) {
+            prestamosCache = cached;
+            filtrarMonitoreo();
+            return;
+        }
+    }
+
+    await verificarYLimpiarReservasExpiradas();
     tbody.innerHTML = '<tr><td colspan="6" style="text-align:center; color:#666;">Cargando préstamos...</td></tr>';
 
     const [res, detRes] = await Promise.all([
@@ -1323,6 +1390,7 @@ async function cargarMonitoreoPrestamos() {
 
     if (!res.rows || res.rows.length === 0) {
         prestamosCache = [];
+        guardarMonitoreoEnLocalStorage([]);
         tbody.innerHTML = '<tr><td colspan="6" style="text-align:center; color:#888;">No hay registros de préstamos.</td></tr>';
         return;
     }
@@ -1339,6 +1407,7 @@ async function cargarMonitoreoPrestamos() {
         detalles: detallesPorPrestamo.get(String(p.id)) || []
     }));
 
+    guardarMonitoreoEnLocalStorage(prestamosCache);
     filtrarMonitoreo();
 }
 
@@ -3793,3 +3862,54 @@ async function vaciarBDProyectos() {
         alert('❌ Error al vaciar BD de proyectos: ' + err.message);
     }
 }
+
+
+// ---------- CONTROL DE INACTIVIDAD Y CORTE DE SESIÓN ADMIN (15 MIN) ----------
+const BIB_INACTIVIDAD_CORTE_MS = 15 * 60 * 1000;
+let _bibInactivityTimer = null;
+let _bibLastActivityAt = Date.now();
+
+function cerrarSesionPorInactividadBib() {
+    if (_bibInactivityTimer) {
+        clearTimeout(_bibInactivityTimer);
+        _bibInactivityTimer = null;
+    }
+    sessionStorage.removeItem('esfm_admin_unlocked');
+    const overlay = document.getElementById('admin-lock-overlay');
+    const pinInput = document.getElementById('admin-pin-input');
+    const errorEl = document.getElementById('admin-pin-error');
+    if (overlay) overlay.style.display = 'flex';
+    if (pinInput) pinInput.value = '';
+    if (errorEl) errorEl.textContent = '🔒 Sesión cerrada por inactividad (15 min) para proteger la base de datos. Ingresa el PIN para continuar.';
+}
+
+function registrarActividadBib() {
+    if (sessionStorage.getItem('esfm_admin_unlocked') !== '1') return;
+    _bibLastActivityAt = Date.now();
+    if (_bibInactivityTimer) clearTimeout(_bibInactivityTimer);
+    _bibInactivityTimer = setTimeout(cerrarSesionPorInactividadBib, BIB_INACTIVIDAD_CORTE_MS);
+}
+
+function iniciarControlInactividadBib() {
+    _bibLastActivityAt = Date.now();
+    if (_bibInactivityTimer) clearTimeout(_bibInactivityTimer);
+    if (sessionStorage.getItem('esfm_admin_unlocked') === '1') {
+        _bibInactivityTimer = setTimeout(cerrarSesionPorInactividadBib, BIB_INACTIVIDAD_CORTE_MS);
+    }
+}
+
+['mousemove', 'keydown', 'touchstart', 'scroll', 'click'].forEach(evt => {
+    window.addEventListener(evt, registrarActividadBib, { passive: true });
+});
+
+document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && sessionStorage.getItem('esfm_admin_unlocked') === '1') {
+        if (Date.now() - _bibLastActivityAt >= BIB_INACTIVIDAD_CORTE_MS) {
+            cerrarSesionPorInactividadBib();
+        } else {
+            registrarActividadBib();
+        }
+    }
+});
+
+iniciarControlInactividadBib();

@@ -1725,13 +1725,42 @@ function colapsarTodasAreasProyectosPortal() {
 // CONTROL DE INACTIVIDAD Y PESTAÑA OCULTA (Protección de cuota de Turso DB)
 let _isUserActiveSession = true;
 let _userInactivityTimer = null;
+let _portalSessionCutoffTimer = null;
+let _portalLastActivityAt = Date.now();
+const PORTAL_INACTIVIDAD_CORTE_MS = 15 * 60 * 1000; // 15 minutos sin interacción = cerrar sesión
+
+function cerrarSesionPortalPorInactividad() {
+    _isUserActiveSession = false;
+    if (_portalSessionCutoffTimer) {
+        clearTimeout(_portalSessionCutoffTimer);
+        _portalSessionCutoffTimer = null;
+    }
+    if (!currentUser) return;
+    currentUser = null;
+    sessionStorage.removeItem('esfm_portal_user');
+    const authSec = document.getElementById('auth-section');
+    const portalSec = document.getElementById('portal-section');
+    const errEl = document.getElementById('auth-error-msg');
+    if (portalSec) portalSec.classList.add('hidden');
+    if (authSec) authSec.classList.remove('hidden');
+    if (errEl) {
+        errEl.textContent = '🔒 Sesión cerrada por inactividad (15 min). Ingresa tu C.I. nuevamente para continuar.';
+        errEl.style.display = 'block';
+    }
+}
 
 function registrarActividadUsuario() {
     _isUserActiveSession = true;
+    _portalLastActivityAt = Date.now();
     if (_userInactivityTimer) clearTimeout(_userInactivityTimer);
     _userInactivityTimer = setTimeout(() => {
         _isUserActiveSession = false;
     }, 3 * 60 * 1000); // 3 minutos sin interacción = usuario inactivo
+
+    if (_portalSessionCutoffTimer) clearTimeout(_portalSessionCutoffTimer);
+    if (currentUser) {
+        _portalSessionCutoffTimer = setTimeout(cerrarSesionPortalPorInactividad, PORTAL_INACTIVIDAD_CORTE_MS);
+    }
 }
 
 ['mousemove', 'keydown', 'touchstart', 'scroll', 'click'].forEach(evt => {
@@ -1742,7 +1771,11 @@ document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
         _isUserActiveSession = false;
     } else {
-        registrarActividadUsuario();
+        if (currentUser && (Date.now() - _portalLastActivityAt >= PORTAL_INACTIVIDAD_CORTE_MS)) {
+            cerrarSesionPortalPorInactividad();
+        } else {
+            registrarActividadUsuario();
+        }
     }
 });
 

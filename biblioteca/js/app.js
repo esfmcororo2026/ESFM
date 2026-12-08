@@ -1316,18 +1316,35 @@ async function cargarMonitoreoPrestamos() {
 
     tbody.innerHTML = '<tr><td colspan="6" style="text-align:center; color:#666;">Cargando préstamos...</td></tr>';
 
-    const res = await tursodb.query(`SELECT * FROM biblioteca_prestamos ORDER BY created_at DESC`);
+    const [res, detRes] = await Promise.all([
+        tursodb.query(`SELECT * FROM biblioteca_prestamos ORDER BY created_at DESC`),
+        tursodb.query(`SELECT * FROM biblioteca_prestamo_detalles`)
+    ]);
+
     if (!res.rows || res.rows.length === 0) {
+        prestamosCache = [];
         tbody.innerHTML = '<tr><td colspan="6" style="text-align:center; color:#888;">No hay registros de préstamos.</td></tr>';
         return;
     }
 
-    prestamosCache = res.rows;
-    await renderTablaMonitoreo(prestamosCache);
+    const detallesPorPrestamo = new Map();
+    for (const d of (detRes.rows || [])) {
+        const key = String(d.prestamo_id);
+        if (!detallesPorPrestamo.has(key)) detallesPorPrestamo.set(key, []);
+        detallesPorPrestamo.get(key).push(d);
+    }
+
+    prestamosCache = res.rows.map(p => ({
+        ...p,
+        detalles: detallesPorPrestamo.get(String(p.id)) || []
+    }));
+
+    filtrarMonitoreo();
 }
 
-async function renderTablaMonitoreo(lista) {
+function renderTablaMonitoreo(lista) {
     const tbody = document.getElementById('monitoreo-table-body');
+    if (!tbody) return;
     const ahoraIso = new Date().toISOString();
 
     if (lista.length === 0) {
@@ -1338,11 +1355,7 @@ async function renderTablaMonitoreo(lista) {
     let rowsHtml = '';
 
     for (const p of lista) {
-        const detRes = await tursodb.query(
-            `SELECT * FROM biblioteca_prestamo_detalles WHERE prestamo_id = ?`,
-            [p.id]
-        );
-        const detalles = detRes.rows || [];
+        const detalles = p.detalles || [];
         const totalItems = detalles.length;
         const devueltosCount = detalles.filter(d => d.estado_item === 'devuelto').length;
 
@@ -1372,8 +1385,8 @@ async function renderTablaMonitoreo(lista) {
         rowsHtml += `
             <tr>
                 <td>
-                    <strong>${p.persona_nombre}</strong><br>
-                    <small style="color:#666;">CI: ${p.persona_ci} (${p.persona_tipo})</small>
+                    <strong>${p.persona_nombre || ''}</strong><br>
+                    <small style="color:#666;">CI: ${p.persona_ci || '--'} (${p.persona_tipo || ''})</small>
                 </td>
                 <td>${librosText || 'Sin detalles'}</td>
                 <td>${formatearFechaHora(p.fecha_prestamo)}</td>
@@ -1393,12 +1406,23 @@ async function renderTablaMonitoreo(lista) {
 }
 
 function filtrarMonitoreo() {
-    const q = document.getElementById('mon-search-input').value.toLowerCase().trim();
-    const st = document.getElementById('mon-filter-status').value;
+    const searchEl = document.getElementById('mon-search-input');
+    const statusEl = document.getElementById('mon-filter-status');
+    const q = (searchEl ? searchEl.value : '').toLowerCase().trim();
+    const qCompact = q.replace(/[\s-]+/g, '');
+    const st = statusEl ? statusEl.value : 'todos';
     const ahoraIso = new Date().toISOString();
 
     const filtrados = prestamosCache.filter(p => {
-        const matchQ = p.persona_nombre.toLowerCase().includes(q) || p.persona_ci.toLowerCase().includes(q);
+        const nombre = String(p.persona_nombre ?? '').toLowerCase();
+        const ci = String(p.persona_ci ?? '').toLowerCase();
+        const ciCompact = ci.replace(/[\s-]+/g, '');
+        const matchLibro = (p.detalles || []).some(d =>
+            String(d.libro_codigo ?? '').toLowerCase().includes(q) ||
+            String(d.libro_titulo ?? '').toLowerCase().includes(q)
+        );
+        const matchQ = !q || nombre.includes(q) || ci.includes(q) || (qCompact && ciCompact.includes(qCompact)) || matchLibro;
+
         let matchSt = true;
         if (st === 'activo') matchSt = p.estado === 'activo' && p.fecha_devolucion_prevista >= ahoraIso;
         if (st === 'vencido') matchSt = p.estado === 'activo' && p.fecha_devolucion_prevista < ahoraIso;

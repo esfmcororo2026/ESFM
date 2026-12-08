@@ -1397,6 +1397,7 @@ function renderTablaMonitoreo(lista) {
         }
 
         const esActivo = estadoCalculado !== 'devuelto';
+        const tiempoRenov = puedeRenovarPorTiempo(p.fecha_devolucion_prevista, ahoraMs);
 
         rowsHtml += `
             <tr>
@@ -1411,7 +1412,9 @@ function renderTablaMonitoreo(lista) {
                 <td>
                     ${esActivo ? `
                         <button onclick="abrirModalDevolver('${p.id}')" class="btn-success" style="padding:4px 8px; font-size:12px; margin-bottom:3px;">↩️ Devolver</button>
-                        <button onclick="abrirModalRenovar('${p.id}')" class="btn-info" style="padding:4px 8px; font-size:12px;">🔄 Renovar (48h)</button>
+                        ${tiempoRenov.permitido
+                            ? `<button onclick="abrirModalRenovar('${p.id}')" class="btn-info" style="padding:4px 8px; font-size:12px;">🔄 Renovar (48h)</button>`
+                            : `<button disabled class="btn-secondary" title="No renovable: pasó más de 1 hora desde la fecha límite de devolución" style="padding:4px 8px; font-size:12px; opacity:0.6; cursor:not-allowed;">⛔ Plazo expirado (&gt;1h)</button>`}
                     ` : '<small style="color:#888;">Finalizado</small>'}
                 </td>
             </tr>
@@ -1637,11 +1640,40 @@ async function devolverPrestamoCompleto(prestamoId) {
 
 // ---------- RENOVACIÓN DE EJEMPLARES INDIVIDUALES ----------
 
+const MARGEN_GRACIA_RENOVACION_MS = 60 * 60 * 1000; // 1 hora de tolerancia tras el vencimiento
+
+function puedeRenovarPorTiempo(fechaDevolucionPrevista, ahoraMs = Date.now()) {
+    const limiteMs = parseFecha(fechaDevolucionPrevista).getTime();
+    const limiteConGraciaMs = limiteMs + MARGEN_GRACIA_RENOVACION_MS;
+    return {
+        permitido: ahoraMs <= limiteConGraciaMs,
+        enGracia: ahoraMs > limiteMs && ahoraMs <= limiteConGraciaMs,
+        limiteMs
+    };
+}
+
+async function tieneReservaPendienteEjemplar(libroId, ejemplarId, personaCi = '') {
+    const resCheck = await tursodb.query(
+        `SELECT COUNT(*) as cant FROM biblioteca_reservas
+         WHERE estado = 'pendiente'
+           AND (ejemplar_id = ? OR ((ejemplar_id IS NULL OR ejemplar_id = '') AND libro_id = ?))
+           AND (? = '' OR persona_ci != ?)`,
+        [String(ejemplarId || ''), String(libroId || ''), String(personaCi || ''), String(personaCi || '')]
+    );
+    return !!(resCheck.rows && Number(resCheck.rows[0]?.cant) > 0);
+}
+
 async function abrirModalRenovar(prestamoId) {
     try {
         const pRes = await tursodb.query(`SELECT * FROM biblioteca_prestamos WHERE id = ?`, [String(prestamoId)]);
         if (!pRes.rows || pRes.rows.length === 0) return alert('⚠️ Préstamo no encontrado.');
         const prestamo = pRes.rows[0];
+
+        const tiempoRenov = puedeRenovarPorTiempo(prestamo.fecha_devolucion_prevista);
+        if (!tiempoRenov.permitido) {
+            alert(`⛔ NO ES POSIBLE RENOVAR\nHan transcurrido más de 1 hora desde la fecha límite de devolución (${formatearFechaHora(prestamo.fecha_devolucion_prevista)}).\nEl usuario debe realizar la devolución del préstamo.`);
+            return;
+        }
 
         const detRes = await tursodb.query(`SELECT * FROM biblioteca_prestamo_detalles WHERE prestamo_id = ?`, [String(prestamoId)]);
         const detalles = detRes.rows || [];
@@ -1654,13 +1686,8 @@ async function abrirModalRenovar(prestamoId) {
             let tieneReserva = false;
 
             if (!isDevuelto) {
-                const resCheck = await tursodb.query(
-                    `SELECT COUNT(*) as cant FROM biblioteca_reservas WHERE (libro_id = ? OR ejemplar_id = ?) AND estado = 'pendiente'`,
-                    [d.libro_id, d.ejemplar_id]
-                );
-                if (resCheck.rows && resCheck.rows[0]?.cant > 0) {
-                    tieneReserva = true;
-                } else {
+                tieneReserva = await tieneReservaPendienteEjemplar(d.libro_id, d.ejemplar_id, prestamo.persona_ci);
+                if (!tieneReserva) {
                     numRenovables++;
                 }
             }
@@ -1685,6 +1712,12 @@ async function abrirModalRenovar(prestamoId) {
             `;
         }
 
+        const avisoGraciaHtml = tiempoRenov.enGracia
+            ? `<div style="background:#fff3cd; color:#856404; border:1px solid #ffeeba; padding:10px 12px; border-radius:8px; margin-bottom:15px; font-size:13px;">
+                   ⏱️ <strong>Préstamo vencido dentro de la tolerancia (1 hora):</strong> aún puede renovarse por 48 horas hábiles.
+               </div>`
+            : '';
+
         const modalHtml = `
             <div id="modal-renovacion-overlay" class="modal-overlay">
                 <div class="modal-content">
@@ -1697,6 +1730,7 @@ async function abrirModalRenovar(prestamoId) {
                             <strong>👤 Usuario:</strong> ${escapeHtml(prestamo.persona_nombre)} (CI: ${escapeHtml(prestamo.persona_ci)})<br>
                             <strong>📅 Límite Actual de Devolución:</strong> ${formatearFechaHora(prestamo.fecha_devolucion_prevista)}
                         </div>
+                        ${avisoGraciaHtml}
 
                         <div style="margin-bottom:10px;">
                             <label style="font-weight:bold; font-size:13px; color:#475569;">Selecciona los libros que deseas renovar:</label>
@@ -1739,31 +1773,32 @@ async function procesarRenovacionSeleccionados(prestamoId, fechaDevolucionActual
     }
 
     try {
+        const pRes = await tursodb.query(`SELECT fecha_devolucion_prevista, persona_ci FROM biblioteca_prestamos WHERE id = ?`, [String(prestamoId)]);
+        const prestamoDb = pRes.rows && pRes.rows.length > 0 ? pRes.rows[0] : null;
+        const fechaLimiteReal = prestamoDb?.fecha_devolucion_prevista || fechaDevolucionActual;
+        const personaCi = prestamoDb?.persona_ci || '';
+
+        const tiempoRenov = puedeRenovarPorTiempo(fechaLimiteReal);
+        if (!tiempoRenov.permitido) {
+            alert(`⛔ NO ES POSIBLE RENOVAR\nHan transcurrido más de 1 hora desde la fecha límite de devolución (${formatearFechaHora(fechaLimiteReal)}).`);
+            cerrarModalRenovacion();
+            if (typeof cargarMonitoreoPrestamos === 'function') await cargarMonitoreoPrestamos();
+            return;
+        }
+
         for (const detId of selectedIds) {
             const detRes = await tursodb.query(`SELECT * FROM biblioteca_prestamo_detalles WHERE id = ?`, [detId]);
             if (detRes.rows && detRes.rows.length > 0) {
                 const d = detRes.rows[0];
-                const resCheck = await tursodb.query(
-                    `SELECT COUNT(*) as cant FROM biblioteca_reservas WHERE (libro_id = ? OR ejemplar_id = ?) AND estado = 'pendiente'`,
-                    [d.libro_id, d.ejemplar_id]
-                );
-                if (resCheck.rows && resCheck.rows[0]?.cant > 0) {
-                    alert(`⚠️ NO ES POSIBLE RENOVAR\nEl ejemplar [${d.libro_codigo}] tiene una reserva pendiente registrada por otro usuario en cola debido a la alta demanda.`);
+                const tieneReserva = await tieneReservaPendienteEjemplar(d.libro_id, d.ejemplar_id, personaCi);
+                if (tieneReserva) {
+                    alert(`⚠️ NO ES POSIBLE RENOVAR\nEl ejemplar [${d.libro_codigo}] tiene una reserva pendiente registrada por otro usuario en cola.`);
                     return;
                 }
             }
         }
 
-        let fechaBase = new Date();
-        if (fechaDevolucionActual && fechaDevolucionActual !== 'undefined' && fechaDevolucionActual !== 'null') {
-            fechaBase = parseFecha(fechaDevolucionActual);
-        } else {
-            const pRes = await tursodb.query(`SELECT fecha_devolucion_prevista FROM biblioteca_prestamos WHERE id = ?`, [String(prestamoId)]);
-            if (pRes.rows && pRes.rows.length > 0 && pRes.rows[0].fecha_devolucion_prevista) {
-                fechaBase = parseFecha(pRes.rows[0].fecha_devolucion_prevista);
-            }
-        }
-
+        const fechaBase = parseFecha(fechaLimiteReal);
         const nuevaFecha = calcularFechaDevolucion(fechaBase, 48);
 
         await tursodb.query(
